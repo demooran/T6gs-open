@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - '.github/workflows/main.yml'
+      - 'files/**'
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ jobs:
 
     steps:
 
-      # 1. Checkout (includes uboot_mtd0.bin from repo)
+      # 1. Checkout (includes uboot_mtd0.bin and files/ from repo)
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -74,6 +75,15 @@ jobs:
           cd openwrt
           echo "===== ImmortalWrt version ====="
           git log -1 --oneline
+
+      # 4b. Apply 6 Arabic LuCI addons from repo files/
+      - name: Apply repo files overlay
+        run: |
+          if [ -d files ]; then
+            mkdir -p openwrt/files
+            cp -a files/. openwrt/files/
+            find openwrt/files -type c -exec rm -f {} +
+          fi
 
       # 5. Cache source downloads (dl) and ccache
       - name: Cache dl and ccache
@@ -359,7 +369,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      # 10. Generate config (unified SSL & ccache enabled)
+      # 10. Generate config (unified SSL, VPN, Services & ccache enabled)
       - name: Generate firmware configuration
         working-directory: openwrt
         run: |
@@ -409,6 +419,19 @@ jobs:
           CONFIG_PACKAGE_kmod-mt7915e=y
           CONFIG_PACKAGE_kmod-mt7915-firmware=y
           CONFIG_PACKAGE_wpad-openssl=y
+          CONFIG_PACKAGE_kmod-eoip=y
+
+          CONFIG_PACKAGE_lldpd=y
+          CONFIG_PACKAGE_luci-app-lldpd=y
+          CONFIG_PACKAGE_watchcat=y
+          CONFIG_PACKAGE_luci-app-watchcat=y
+          CONFIG_PACKAGE_squid=y
+          CONFIG_PACKAGE_luci-app-squid=y
+
+          CONFIG_PACKAGE_zerotier=y
+          CONFIG_PACKAGE_luci-app-zerotier=y
+          CONFIG_PACKAGE_openvpn-openssl=y
+          CONFIG_PACKAGE_luci-app-openvpn=y
 
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-ssl-openssl=y
@@ -427,13 +450,29 @@ jobs:
 
           make defconfig
 
+      # 10b. Match AP startup service states from SAKHER screenshots
+      - name: Configure AP startup services
+        run: |
+          mkdir -p openwrt/files/etc/uci-defaults
+          cat > openwrt/files/etc/uci-defaults/99-sakher-ap-services <<'EOF'
+          #!/bin/sh
+          for s in dnsmasq firewall mwan3 odhcpd sqm qos batmand eoip squid zerotier; do
+            [ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" disable
+          done
+          for s in lldpd watchcat ats awed wizard; do
+            [ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" enable
+          done
+          exit 0
+          EOF
+          chmod +x openwrt/files/etc/uci-defaults/99-sakher-ap-services
+
       # 11. Verify configuration & SSL provider
       - name: Verify T6GS configuration
         working-directory: openwrt
         run: |
           grep -q 'CONFIG_TARGET_ramips_mt7621_DEVICE_qihoo_360t6gs=y' .config
           echo "===== SSL / libustream check ====="
-          grep -E 'libustream|mbedtls|openssl|CCACHE' .config | head -n 40
+          grep -E 'libustream|mbedtls|openssl|CCACHE|zerotier|openvpn|lldpd|watchcat|squid' .config | head -n 60
           cp .config .config.build
 
       # 12. Download source packages
