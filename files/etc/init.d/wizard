@@ -1,0 +1,567 @@
+#!/bin/sh /etc/rc.common
+
+. /lib/functions/system.sh
+
+START=99
+
+add_additional_ap() {
+	local section="$1"
+	local radio="$2"
+	local ssid="$3"
+	local key="$4"
+
+	[ -n "$radio" ] || return 0
+
+	uci set "wireless.$section=wifi-iface"
+	uci set "wireless.$section.device=$radio"
+	uci set "wireless.$section.mode=ap"
+	uci set "wireless.$section.ssid=$ssid"
+	uci set "wireless.$section.isolate=1"
+	uci set "wireless.$section.disassoc_low_ack=0"
+
+	if [ -n "$key" ]; then
+		uci set "wireless.$section.encryption=psk2"
+		uci set "wireless.$section.key=$key"
+	else
+		uci set "wireless.$section.encryption=none"
+	fi
+}
+
+add_additional_wifi() {
+	local count="$1"
+	local radio_2g="$2"
+	local radio_5g="$3"
+	local wifi_ssid="$4"
+	local wifi_key="$5"
+	local index=0 suffix section_suffix
+
+	case "$count" in
+		1|2|3) ;;
+		*) return 0 ;;
+	esac
+
+	for suffix in A B C; do
+		index=$((index + 1))
+		[ "$index" -le "$count" ] || break
+
+		case "$suffix" in
+			A) section_suffix=a ;;
+			B) section_suffix=b ;;
+			C) section_suffix=c ;;
+		esac
+
+		add_additional_ap "wifinet2g_$section_suffix" "$radio_2g" "${wifi_ssid}-${suffix}" "$wifi_key"
+		add_additional_ap "wifinet5g_$section_suffix" "$radio_5g" "${wifi_ssid}_5G-${suffix}" "$wifi_key"
+	done
+}
+
+set_ap_network() {
+	local network="$1"
+	local section
+
+	for section in \
+		wifinet2g wifinet5g \
+		wifinet2g_a wifinet2g_b wifinet2g_c \
+		wifinet5g_a wifinet5g_b wifinet5g_c; do
+		uci -q get "wireless.$section" >/dev/null || continue
+		uci set "wireless.$section.network=$network"
+	done
+}
+
+
+boot() {
+	XBOOT=1 start
+	SSID=$(uci get wireless.@wifi-iface[0].ssid 2>/dev/null)
+	KEY=$(uci get wireless.@wifi-iface[0].key 2>/dev/null)
+	CH2G=$(uci get wireless.radio0.channel 2>/dev/null)
+	PWR2G=$(uci get wireless.radio0.txpower 2>/dev/null)
+	IPADDR=$(uci get network.lan.ipaddr 2>/dev/null)
+	NETMASK=$(uci get network.lan.netmask 2>/dev/null)
+	fakemesh=$(uci get fakemesh.default.enabled 2>/dev/null || echo 0)
+
+	if [ "$(uci get wizard.default.wifi_ssid 2>/dev/null)" = "$SSID" ] && [ "$(uci get wizard.default.lan_ipaddr 2>/dev/null)" = "$IPADDR" ]; then
+		:
+	else
+		uci set wizard.default=wizard
+		[ "$fakemesh" = "1" ] || {
+			uci set wizard.default.wifi_ssid="$SSID"
+			uci set wizard.default.wifi_key="$KEY"
+		}
+		uci set wizard.default.lan_ipaddr="$IPADDR"
+		uci set wizard.default.lan_netmask="$NETMASK"
+		uci set wizard.default.ch2g="$CH2G"
+		uci set wizard.default.pwr2g="$PWR2G"
+		uci commit wizard
+	fi
+}
+
+
+find_lan_bridge_section() {
+	local bridge_name section
+
+	bridge_name="$(uci -q get network.lan.device)"
+	[ -n "$bridge_name" ] || bridge_name="$(uci -q get network.lan.ifname)"
+	[ -n "$bridge_name" ] || return 1
+
+	for section in $(uci -q show network | sed -n 's/^network\.\([^=]*\)=device$/\1/p'); do
+		[ "$(uci -q get "network.$section.name")" = "$bridge_name" ] || continue
+		[ "$(uci -q get "network.$section.type")" = "bridge" ] || continue
+
+		printf '%s\n' "$section"
+		return 0
+	done
+
+	return 1
+}
+
+add_wan_to_lan_bridge() {
+	local bridge_section
+
+	bridge_section="$(find_lan_bridge_section)" || return 1
+
+	uci -q del_list "network.$bridge_section.ports=wan"
+	uci add_list "network.$bridge_section.ports=wan"
+}
+
+remove_wan_from_lan_bridge() {
+	local bridge_section
+
+	bridge_section="$(find_lan_bridge_section)" || return 1
+
+	uci -q del_list "network.$bridge_section.ports=wan"
+}
+
+find_firewall_zone_section() {
+	local zone_name="$1" section
+
+	for section in $(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+		[ "$(uci -q get "firewall.$section.name")" = "$zone_name" ] || continue
+
+		printf '%s\n' "$section"
+		return 0
+	done
+
+	return 1
+}
+
+set_lan_firewall_membership() {
+	local enabled="$1" section
+
+	section="$(find_firewall_zone_section lan)" || return 0
+
+	# UCI del_list removes all matching list entries; re-add once when enabled.
+	uci -q del_list "firewall.$section.network=lan"
+
+	if [ "$enabled" = "1" ]; then
+		uci add_list "firewall.$section.network=lan"
+	fi
+
+	uci commit firewall
+}
+
+find_wan_device_section() {
+	local section
+
+	for section in $(uci -q show network | sed -n 's/^network\.\([^=]*\)=device$/\1/p'); do
+		[ "$(uci -q get "network.$section.name")" = "wan" ] || continue
+
+		printf '%s\n' "$section"
+		return 0
+	done
+
+	return 1
+}
+
+delete_wan_device_sections() {
+	local section
+
+	while :; do
+		section="$(find_wan_device_section)" || break
+		[ -n "$section" ] || break
+		uci -q delete "network.$section" || break
+	done
+}
+
+configure_watchcat() {
+	local enabled="$1"
+	local period="$2"
+
+	if [ "$enabled" = "1" ] && [ -n "$period" ]; then
+		uci -q get watchcat.@watchcat[0] >/dev/null || uci add watchcat watchcat >/dev/null
+		uci set watchcat.@watchcat[0].period="$period"
+		uci set watchcat.@watchcat[0].mode='periodic_reboot'
+		uci set watchcat.@watchcat[0].forcedelay='30'
+	else
+		uci -q delete watchcat.@watchcat[0]
+	fi
+
+	uci commit watchcat
+	/etc/init.d/watchcat restart 2>/dev/null
+}
+
+add_wizard() {
+	[ "x$XBOOT" = "x1" ] && return 0
+	local cfg="$1"
+	local lan_ipaddr lan_netmask vlan_id isVlan isreboot reboot_h
+	local wifi_ssid wifi_key wifi_mode special_ssid special_key additional_wifi_count
+	local radio_2g radio_5g ch2g ch5g pwr2g pwr5g
+	local isppp wan_pppoe_user wan_pppoe_pass pppoe_mtu was_pppoe
+	local device ifname dhcp_enable  btn_reset_enable wan_lan
+	
+	device=$(uci get network.wan.device 2>/dev/null)
+	ifname=$(uci get network.wan.ifname 2>/dev/null)
+	ifname="$device"
+	was_pppoe="$(uci -q get network.wan.proto)"
+
+	
+
+
+
+	#             
+	config_get lan_ipaddr "$cfg" lan_ipaddr
+	config_get lan_netmask "$cfg" lan_netmask
+	config_get vlan_id "$cfg" vlan_id
+	config_get isVlan "$cfg" isVlan
+	config_get wifi_ssid "$cfg" wifi_ssid
+	config_get wifi_key "$cfg" wifi_key
+	config_get additional_wifi_count "$cfg" additional_wifi_count
+	config_get wifi_mode "$cfg" wifi_mode
+	config_get special_ssid "$cfg" special_ssid
+	config_get special_key "$cfg" special_key
+	config_get ch2g "$cfg" ch2g
+	config_get ch5g "$cfg" ch5g
+	config_get pwr2g  "$cfg" pwr2g 
+	config_get pwr5g  "$cfg" pwr5g 
+	config_get isppp  "$cfg" isppp 
+	config_get wan_pppoe_user  "$cfg" wan_pppoe_user 
+	config_get wan_pppoe_pass  "$cfg" wan_pppoe_pass 
+	config_get pppoe_mtu "$cfg" pppoe_mtu
+	config_get dhcp_enable  "$cfg" dhcp_enable
+	config_get isreboot  "$cfg" isreboot 
+	config_get reboot_h  "$cfg" reboot_h 
+	config_get btn_reset_enable "$cfg" btn_reset_enable
+	config_get wan_lan "$cfg" wan_lan
+
+	configure_watchcat "$isreboot" "$reboot_h"
+	
+	
+	
+	test -n "${lan_ipaddr}" && test -n "${lan_netmask}" && {
+		uci set network.lan.ipaddr="${lan_ipaddr}"
+		uci set network.lan.netmask="${lan_netmask}"
+	}
+	if [ "$btn_reset_enable" = "1" ]; then 
+		rm /etc/rc.button/reset 2>/dev/null
+		uci commit && sync
+	else
+		cp /usr/libexec/reset /etc/rc.button/reset 2>/dev/null
+		uci commit && sync
+	fi
+
+
+	#                            
+	for dev in $(uci show wireless | grep "=wifi-device" | cut -d. -f2 | cut -d= -f1); do
+		band=$(uci get wireless.$dev.band 2>/dev/null)
+		case "$band" in
+			2g) radio_2g=$dev ;;
+			5g) radio_5g=$dev ;;
+		esac
+	done
+
+	#                 WiFi        
+	for section in $(uci show wireless | grep '=wifi-iface' | cut -d. -f2 | cut -d= -f1); do
+		uci delete wireless.$section
+	done
+
+	###       2G AP
+	test -n "${ch2g}"  && {
+	uci set wireless.$radio_2g.channel="$ch2g"
+
+	}
+	test -n "${pwr2g}"  && {
+	uci set wireless.$radio_2g.txpower="$pwr2g"
+
+	}
+	uci set wireless.wifinet2g=wifi-iface
+	uci set wireless.wifinet2g.device="$radio_2g"
+	uci set wireless.wifinet2g.mode='ap'
+	uci set wireless.wifinet2g.ssid="$wifi_ssid"
+	uci set wireless.wifinet2g.isolate='1'
+	uci set wireless.wifinet2g.disassoc_low_ack='0'
+	if [ -n "$wifi_key" ]; then
+		uci set wireless.wifinet2g.encryption='psk2'
+		uci set wireless.wifinet2g.key="$wifi_key"
+	else
+		uci set wireless.wifinet2g.encryption='none'
+	fi
+
+	###       5G AP      
+	test -n "${ch5g}"  && {
+	uci set wireless.$radio_5g.channel="$ch5g"
+
+	}
+	test -n "${pwr5g}"  && {
+	uci set wireless.$radio_5g.txpower="$pwr5g"
+
+	}
+	uci set wireless.wifinet5g=wifi-iface
+	uci set wireless.wifinet5g.device="$radio_5g"
+	uci set wireless.wifinet5g.mode='ap'
+	uci set wireless.wifinet5g.ssid="${wifi_ssid}_5G"
+	uci set wireless.wifinet5g.isolate='1'
+	uci set wireless.wifinet5g.disassoc_low_ack='0'
+	if [ -n "$wifi_key" ]; then
+		uci set wireless.wifinet5g.encryption='psk2'
+		uci set wireless.wifinet5g.key="$wifi_key"
+	else
+		uci set wireless.wifinet5g.encryption='none'
+	fi
+
+	add_additional_wifi "$additional_wifi_count" "$radio_2g" "$radio_5g" "$wifi_ssid" "$wifi_key"
+
+	###       WDS    Mesh
+	case "$wifi_mode" in
+		mesh_tx|mesh_rx)
+			uci set wireless.wifimesh=wifi-iface
+			uci set wireless.wifimesh.device="$radio_5g"
+			uci set wireless.wifimesh.mode='mesh'
+			uci set wireless.wifimesh.network='lan'
+			uci set wireless.wifimesh.mesh_id="$special_ssid"
+			uci set wireless.wifimesh.mesh_fwding='1'
+			uci set wireless.wifimesh.vendor_vht='1'
+			uci set wireless.wifimesh.mesh_rssi_threshold='0'
+			uci set wireless.wifimesh.disassoc_low_ack='0'
+			if [ -n "$special_key" ]; then
+				uci set wireless.wifimesh.encryption='sae'
+				uci set wireless.wifimesh.key="$special_key"
+			else
+				uci set wireless.wifimesh.encryption='none'
+			fi
+			uci set awed.settings.enabled_5g='0'
+			uci commit awed 
+			;;
+
+		wds_rx)
+			uci set wireless.wifiwds=wifi-iface
+			uci set wireless.wifiwds.device="$radio_5g"
+			uci set wireless.wifiwds.mode='sta'
+			uci set wireless.wifiwds.network='lan'
+			uci set wireless.wifiwds.ssid="$special_ssid"
+			uci set wireless.wifiwds.wds='1'
+			if [ -n "$special_key" ]; then
+				uci set wireless.wifiwds.encryption='psk2'
+				uci set wireless.wifiwds.key="$special_key"
+			else
+				uci set wireless.wifiwds.encryption='none'
+			fi
+			uci set awed.settings.enabled_5g='0'
+			uci commit awed 
+			;;
+
+		wds_tx)
+			uci set wireless.wifiwdsap=wifi-iface
+			uci set wireless.wifiwdsap.device="$radio_5g"
+			uci set wireless.wifiwdsap.mode='ap'
+			uci set wireless.wifiwdsap.network='lan'
+			uci set wireless.wifiwdsap.ssid="$special_ssid"
+			uci set wireless.wifiwdsap.wds='1'
+			uci set wireless.wifiwdsap.isolate='1'
+			uci set wireless.wifiwdsap.disassoc_low_ack='0'
+			if [ -n "$special_key" ]; then
+				uci set wireless.wifiwdsap.encryption='psk2'
+				uci set wireless.wifiwdsap.key="$special_key"
+			else
+				uci set wireless.wifiwdsap.encryption='none'
+			fi
+			;;
+	esac
+
+	###       VLAN (            AP)
+	if [ "$isVlan" = "1" ] && [ -n "$vlan_id" ]; then
+		#                VLAN      
+		for section in $(uci show network | grep '=interface' | cut -d. -f2 | cut -d= -f1); do
+			device=$(uci -q get network.$section.device)
+			[ "$device" != "br-lan" ] && echo "$device" | grep -q "vlan" && uci delete network.$section
+		done
+		for section in $(uci show network | grep '=device' | cut -d. -f2 | cut -d= -f1); do
+        name=$(uci -q get network.$section.name)
+        if echo "$name" | grep -qE '^vlan$|^br-lan\.[0-9]+$'; then
+            echo "           $name ($section)"
+            uci delete network.$section
+        fi
+    done
+		for section in $(uci show network | grep '=device' | cut -d. -f2 | cut -d= -f1); do
+			name=$(uci -q get network.$section.name)
+			case "$name" in
+				vlan|br-lan.*) uci delete network.$section ;;
+			esac
+		done
+		#       802.1q VLAN
+		uci add network device 
+		uci set network.@device[-1].type='8021q'
+		uci set network.@device[-1].ifname='br-lan'
+		uci set network.@device[-1].vid="${vlan_id}"
+		uci set network.@device[-1].name="br-lan.${vlan_id}"
+		uci add network device 
+		uci set network.@device[-1].type='bridge'
+		uci set network.@device[-1].name="vlan"
+		# uci set network.@device[-1].bridge_empty='1'
+		uci set network.@device[-1].ipv6='0'
+		uci add_list network.@device[-1].ports="br-lan.${vlan_id}"
+		uci set network.Vlan=interface
+		uci set network.Vlan.proto='none'
+		uci set network.Vlan.device="vlan"
+		
+
+		#     VLAN             AP    
+		set_ap_network "Vlan"
+	#              VLAN
+else
+    echo "            VLAN                     LAN..."
+
+    #               VLAN    bridges           
+    for section in $(uci show network | grep '=interface' | cut -d. -f2 | cut -d= -f1); do
+        proto=$(uci -q get network.$section.proto)
+        device=$(uci -q get network.$section.device)
+        if echo "$device" | grep -qE '^br-lan\.[0-9]+$'; then
+            echo "            $section ($device)"
+            uci delete network.$section
+        elif [ "$proto" = "none" ] && [ "$device" = "vlan" ]; then
+            echo "          VLAN $section"
+            uci delete network.$section
+        fi
+    done
+
+    #              device          vlan    br-lan.X
+    for section in $(uci show network | grep '=device' | cut -d. -f2 | cut -d= -f1); do
+        name=$(uci -q get network.$section.name)
+        if echo "$name" | grep -qE '^vlan$|^br-lan\.[0-9]+$'; then
+            echo "           $name ($section)"
+            uci delete network.$section
+        fi
+    done
+	for section in $(uci show network | grep '=device' | cut -d. -f2 | cut -d= -f1); do
+			name=$(uci -q get network.$section.name)
+			case "$name" in
+				vlan|br-lan.*) uci delete network.$section ;;
+			esac
+		done
+
+    #                      WiFi    lan
+    set_ap_network 'lan'
+fi
+
+
+ if [ "$isppp" = "1" ] ; then
+ 			remove_wan_from_lan_bridge || return 1
+			base_mac=$(cat /sys/class/net/eth0/address)
+			wan_mac="$(macaddr_add "$base_mac" 1)"
+			delete_wan_device_sections
+
+			uci add network device # =cfg060f15
+			uci set network.@device[-1].name='wan'
+			uci set network.@device[-1].macaddr="$wan_mac"
+
+			uci delete network.wan 2>/dev/null
+			uci set network.wan=interface
+			uci set network.wan.proto='pppoe'
+			uci set network.wan.device="wan"
+			
+			uci set network.wan.metric='40'
+			uci set network.wan.username="${wan_pppoe_user}"
+			uci set network.wan.password="${wan_pppoe_pass}"
+			uci set network.wan.keepalive='5 5'
+			uci set network.wan.mtu="${pppoe_mtu}"
+			uci set network.wan.ipv6='auto'
+
+			#config_get wan_dns "$cfg" wan_dns
+			#test -n "${wan_dns}" && {
+			#	uci set network.wan.peerdns='0'
+			#	uci set network.wan.dns="${wan_dns}"
+			#}
+			uci set	network.lan.defaultroute='1'
+		
+			uci set dhcp.lan.ignore='0'
+		 	uci set dhcp.lan.dynamicdhcp='1'
+		 	uci set dhcp.lan.dhcpv6='server'
+			uci set network.lan.ip6assign='60'
+			uci set network.@device[0].ipv6='1'
+		 	uci set dhcp.lan.ra='server'
+			uci commit dhcp
+			/etc/init.d/log enable
+			/etc/init.d/log start 2>/dev/null
+			/etc/init.d/odhcpd enable
+			/etc/init.d/dnsmasq enable
+			/etc/init.d/odhcpd reload 2>/dev/null
+			/etc/init.d/dnsmasq reload 2>/dev/null
+			/etc/init.d/odhcpd restart 2>/dev/null
+			/etc/init.d/dnsmasq restart 2>/dev/null
+				 	uci commit network
+			set_lan_firewall_membership 1
+			/etc/init.d/firewall enable
+			/etc/init.d/firewall restart 2>/dev/null
+	else
+		if [ "$was_pppoe" = "pppoe" ]; then
+			wan_lan="1"
+			uci set wizard.default.wan_lan="1"
+			uci commit wizard
+		fi
+		if [ "$wan_lan" = "1" ] ; then
+			add_wan_to_lan_bridge || return 1
+			base_mac=$(cat /sys/class/net/eth0/address)
+			delete_wan_device_sections
+	else
+			remove_wan_from_lan_bridge || return 1
+			base_mac=$(cat /sys/class/net/eth0/address)
+			wan_mac="$(macaddr_add "$base_mac" 1)"
+			delete_wan_device_sections
+			uci add network device # =cfg060f15
+			uci set network.@device[-1].name='wan'
+			uci set network.@device[-1].macaddr="$wan_mac"
+
+	fi
+	uci delete network.wan 2>/dev/null
+	uci set dhcp.lan.ignore='1'
+ 	uci set dhcp.lan.dynamicdhcp='0'
+	
+ 	uci set dhcp.lan.dhcpv6=''
+ 	uci set dhcp.lan.ra=''
+	uci set network.lan.ip6assign=''
+	uci set network.lan.defaultroute='0'
+	uci set network.@device[0].ipv6='0'
+ 	uci commit network
+ 	uci commit dhcp
+	/etc/init.d/odhcpd disable
+	/etc/init.d/dnsmasq disable
+	/etc/init.d/odhcpd stop 2>/dev/null
+	/etc/init.d/dnsmasq stop 2>/dev/null
+	set_lan_firewall_membership 0
+	/etc/init.d/firewall disable
+	/etc/init.d/firewall stop 2>/dev/null
+	#/etc/init.d/log disable
+	#/etc/init.d/log stop 2>/dev/null
+
+fi
+
+
+	#           
+	uci commit wireless
+	uci commit network
+	(sleep 2 && /etc/init.d/network reload) &
+	# if [ "$wifi_mode" = "mesh_tx" ]; then
+	# 	/etc/init.d/mesh11sd enable
+	# 	/etc/init.d/mesh11sd restart 2>/dev/null &
+	# else
+	# 	/etc/init.d/mesh11sd disable
+	# 	/etc/init.d/mesh11sd stop 2>/dev/null
+	# fi
+}
+
+start() {
+	config_load wizard
+	config_foreach add_wizard wizard
+}
+
+restart() {
+	XRELOAD=1 start
+}

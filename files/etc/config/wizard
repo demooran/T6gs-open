@@ -1,0 +1,12 @@
+
+config wizard 'default'
+	option lan_ipaddr '10.0.0.122'
+	option lan_netmask '255.255.255.0'
+	option wan_proto 'dhcp'
+	option reboot_h '12h'
+	option isreboot '1'
+	option wan_lan '1'
+	option additional_wifi_count '0'
+	option wifi_ssid 'SAKHER_T6Gs'
+	option ch2g '1'
+
