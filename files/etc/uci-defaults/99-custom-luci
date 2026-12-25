@@ -1,0 +1,25 @@
+#!/bin/sh
+
+if ! uci show luci >/dev/null 2>&1; then
+	rm -f /etc/config/luci
+	/etc/init.d/uhttpd stop >/dev/null 2>&1 || true
+	touch /etc/config/luci
+	uci set luci.main=core
+	uci set luci.main.lang='ar'
+	uci set luci.main.mediaurlbase='/luci-static/argon'
+	uci set luci.main.resourcebase='/luci-static/resources'
+	uci set luci.themes=internal
+	uci set luci.themes.Argon='/luci-static/argon'
+	uci set luci.themes.Bootstrap='/luci-static/bootstrap'
+	uci commit luci
+else
+	uci -q set luci.main.lang='ar'
+	uci -q set luci.main.mediaurlbase='/luci-static/argon'
+	uci -q set luci.main.resourcebase='/luci-static/resources'
+	uci -q set luci.themes.Argon='/luci-static/argon'
+	uci -q set luci.themes.Bootstrap='/luci-static/bootstrap'
+	uci commit luci
+fi
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+exit 0
