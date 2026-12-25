@@ -1,7 +1,11 @@
 {
 	"luci-app-tx-t6": {
 		"description": "Grant access to WiFi TX power control",
-		"read": {},
+		"read": {
+			"file": {
+				"/usr/libexec/tx-t6": [ "exec" ]
+			}
+		},
 		"write": {
 			"file": {
 				"/usr/libexec/tx-t6": [ "exec" ]
