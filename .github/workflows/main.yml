@@ -459,6 +459,7 @@ jobs:
           CONFIG_PACKAGE_autocore=y
           EOF
 
+          sed -i '/luci-i18n-.*zh/d; /luci-base-i18n-.*zh/d; /CONFIG_PACKAGE_luci-i18n-.*zh/d; /zh-cn/d; /zh_Hans/d' .config
           make defconfig
 
       # 10b. Match AP startup service states and DHCP/LAN bridge defaults from SAKHER screenshots

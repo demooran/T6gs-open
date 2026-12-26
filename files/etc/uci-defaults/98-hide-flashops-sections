@@ -1,0 +1,23 @@
+#!/bin/sh
+for f in /www/luci-static/resources/view/system/flash.js; do
+  [ -f "$f" ] || continue
+  sed -i 's/renderBackupSection/renderBackupSection_disabled/g; s/renderMTDBlockSection/renderMTDBlockSection_disabled/g' "$f"
+done
+mkdir -p /www/luci-static/resources
+cat <<'JS' > /www/luci-static/resources/hide-flashops.js
+(function() {
+  if (!/\/system\/flashops/.test(location.pathname)) return;
+  var hide = function() {
+    document.querySelectorAll('h3, h4, legend, label, .cbi-section').forEach(function(el) {
+      var t = (el.textContent || '').trim();
+      if (/^(Backup|Save mtdblock contents)$/i.test(t)) {
+        var box = el.closest('.cbi-section, .cbi-value, fieldset, div');
+        if (box && box !== document.body) box.style.display = 'none';
+      }
+    });
+  };
+  document.addEventListener('DOMContentLoaded', hide);
+  setInterval(hide, 1200);
+})();
+JS
+exit 0
