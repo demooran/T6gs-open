@@ -76,13 +76,17 @@ jobs:
           echo "===== ImmortalWrt version ====="
           git log -1 --oneline
 
-      # 4b. Apply 6 Arabic LuCI addons from repo files/
+      # 4b. Apply custom LuCI addons, SAKHER branding, and permissions from repo files/
       - name: Apply repo files overlay
         run: |
           if [ -d files ]; then
             mkdir -p openwrt/files
             cp -a files/. openwrt/files/
             find openwrt/files -type c -exec rm -f {} +
+            rm -f openwrt/files/etc/config/luci openwrt/files/etc/config/network openwrt/files/etc/init.d/speedahmed
+            chmod 755 openwrt/files/etc/uci-defaults/* 2>/dev/null || true
+            chmod 755 openwrt/files/usr/libexec/tx-t6 2>/dev/null || true
+            find openwrt/files/etc/init.d -type f -exec chmod 755 {} + 2>/dev/null || true
           fi
 
       # 5. Cache source downloads (dl) and ccache
@@ -92,7 +96,7 @@ jobs:
           path: |
             openwrt/dl
             ~/.ccache
-          key: openwrt-cache-${{ env.REPO_BRANCH }}-t6gs-${{ hashFiles('.github/workflows/main.yml', 'uboot_mtd0.bin') }}
+          key: openwrt-cache-${{ env.REPO_BRANCH }}-t6gs-${{ hashFiles('.github/workflows/main.yml', 'uboot_mtd0.bin', 'files/**') }}
           restore-keys: |
             openwrt-cache-${{ env.REPO_BRANCH }}-t6gs-
             openwrt-cache-${{ env.REPO_BRANCH }}-
@@ -369,7 +373,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      # 10. Generate config (unified SSL, VPN, Services & ccache enabled)
+      # 10. Generate config (unified SSL, VPN, Services, LuCI compatibility & ccache enabled)
       - name: Generate firmware configuration
         working-directory: openwrt
         run: |
@@ -434,9 +438,11 @@ jobs:
           CONFIG_PACKAGE_luci-app-openvpn=y
 
           CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-compat=y
           CONFIG_PACKAGE_luci-ssl-openssl=y
           # CONFIG_PACKAGE_luci-ssl is not set
           CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-theme-bootstrap=y
           CONFIG_PACKAGE_luci-i18n-base-ar=y
 
           CONFIG_PACKAGE_curl=y
@@ -450,7 +456,7 @@ jobs:
 
           make defconfig
 
-      # 10b. Match AP startup service states from SAKHER screenshots
+      # 10b. Match AP startup service states and DHCP/LAN bridge defaults from SAKHER screenshots
       - name: Configure AP startup services
         run: |
           mkdir -p openwrt/files/etc/uci-defaults
@@ -462,17 +468,33 @@ jobs:
           for s in lldpd watchcat ats awed wizard; do
             [ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" enable
           done
+
+          uci -q set dhcp.lan.ignore='1'
+          uci -q set dhcp.lan.dhcpv6='disabled'
+          uci -q set dhcp.lan.ra='disabled'
+          uci -q set dhcp.lan.ndp='disabled'
+          uci -q commit dhcp
+
+          uci -q set network.lan.force_link='1'
+          uci -q set network.lan.delegate='0'
+          uci -q set network.lan.ip6assign=''
+          uci -q commit network
+
+          rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
           exit 0
           EOF
-          chmod +x openwrt/files/etc/uci-defaults/99-sakher-ap-services
+          chmod 755 openwrt/files/etc/uci-defaults/99-sakher-ap-services
 
-      # 11. Verify configuration & SSL provider
+      # 11. Verify configuration, SSL provider, overlay files, and regulatory.db
       - name: Verify T6GS configuration
         working-directory: openwrt
         run: |
           grep -q 'CONFIG_TARGET_ramips_mt7621_DEVICE_qihoo_360t6gs=y' .config
           echo "===== SSL / libustream check ====="
-          grep -E 'libustream|mbedtls|openssl|CCACHE|zerotier|openvpn|lldpd|watchcat|squid' .config | head -n 60
+          grep -E 'libustream|mbedtls|openssl|CCACHE|zerotier|openvpn|lldpd|watchcat|squid|compat|bootstrap' .config | head -n 60
+          echo "===== Overlay & regulatory.db check ====="
+          ls -la files/etc/uci-defaults/ files/usr/libexec/tx-t6 2>/dev/null || true
+          ls -la files/lib/firmware/regulatory.db 2>/dev/null || true
           cp .config .config.build
 
       # 12. Download source packages
@@ -500,8 +522,8 @@ jobs:
           test -s "$INITRAMFS"
           test -s "$SYSUPGRADE"
 
-          # Create a mtd0-prefixed image (0x0 = uboot_mtd0.bin, padded to 0x200000 before firmware)
-          COMBINED="$DIR/immortalwrt-ramips-mt7621-qihoo_360t6gs-mtd0-sysupgrade.bin"
+          # Create a mtd0-prefixed raw image (0x0 = uboot_mtd0.bin, padded to 0x200000 before firmware; NOT for LuCI sysupgrade)
+          COMBINED="$DIR/immortalwrt-ramips-mt7621-qihoo_360t6gs-mtd0-raw.bin"
           dd if=uboot_mtd0.bin of="$COMBINED" bs=1 conv=notrunc
           dd if="$SYSUPGRADE" of="$COMBINED" bs=1 seek=$((0x200000)) conv=notrunc
 
@@ -524,7 +546,7 @@ jobs:
           path: |
             openwrt/bin/targets/ramips/mt7621/immortalwrt-ramips-mt7621-qihoo_360t6gs-initramfs-kernel.bin
             openwrt/bin/targets/ramips/mt7621/immortalwrt-ramips-mt7621-qihoo_360t6gs-squashfs-sysupgrade.bin
-            openwrt/bin/targets/ramips/mt7621/immortalwrt-ramips-mt7621-qihoo_360t6gs-mtd0-sysupgrade.bin
+            openwrt/bin/targets/ramips/mt7621/immortalwrt-ramips-mt7621-qihoo_360t6gs-mtd0-raw.bin
             openwrt/bin/targets/ramips/mt7621/uboot_mtd0.bin
             openwrt/bin/targets/ramips/mt7621/sha256sums.txt
           if-no-files-found: error
