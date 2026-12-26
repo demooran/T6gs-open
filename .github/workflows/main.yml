@@ -466,29 +466,7 @@ jobs:
       - name: Configure AP startup services
         run: |
           mkdir -p openwrt/files/etc/uci-defaults
-          cat > openwrt/files/etc/uci-defaults/99-sakher-ap-services <<'EOF'
-          #!/bin/sh
-          for s in dnsmasq firewall mwan3 odhcpd sqm qos batmand eoip squid zerotier; do
-            [ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" disable
-          done
-          for s in lldpd watchcat ats awed wizard; do
-            [ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" enable
-          done
-
-          uci -q set dhcp.lan.ignore='1'
-          uci -q set dhcp.lan.dhcpv6='disabled'
-          uci -q set dhcp.lan.ra='disabled'
-          uci -q set dhcp.lan.ndp='disabled'
-          uci -q commit dhcp
-
-          uci -q set network.lan.force_link='1'
-          uci -q set network.lan.delegate='0'
-          uci -q set network.lan.ip6assign=''
-          uci -q commit network
-
-          rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
-          exit 0
-          EOF
+          test -s openwrt/files/etc/uci-defaults/99-sakher-ap-services
           chmod 755 openwrt/files/etc/uci-defaults/99-sakher-ap-services
 
       # 11. Verify configuration, SSL provider, overlay files, and regulatory.db
