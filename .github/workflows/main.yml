@@ -85,7 +85,8 @@ jobs:
             find openwrt/files -type c -exec rm -f {} +
             rm -f openwrt/files/etc/config/luci openwrt/files/etc/config/network openwrt/files/etc/init.d/speedahmed
             chmod 755 openwrt/files/etc/uci-defaults/* 2>/dev/null || true
-            chmod 755 openwrt/files/usr/libexec/tx-t6 2>/dev/null || true
+            chmod 755 openwrt/files/etc/init.d/wizard 2>/dev/null || true
+            chmod 755 openwrt/files/usr/libexec/tx-t6 openwrt/files/usr/libexec/speed_luci_runner 2>/dev/null || true
             find openwrt/files/etc/init.d -type f -exec chmod 755 {} + 2>/dev/null || true
           fi
 
@@ -373,7 +374,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      # 10. Generate config (unified SSL, VPN, Services, LuCI compatibility & ccache enabled)
+      # 10. Generate config (unified SSL, VPN, Services, Network QoS/MWAN3, LuCI compatibility & ccache enabled)
       - name: Generate firmware configuration
         working-directory: openwrt
         run: |
@@ -424,6 +425,11 @@ jobs:
           CONFIG_PACKAGE_kmod-mt7915-firmware=y
           CONFIG_PACKAGE_wpad-openssl=y
           CONFIG_PACKAGE_kmod-eoip=y
+
+          CONFIG_PACKAGE_sqm-scripts=y
+          CONFIG_PACKAGE_luci-app-sqm=y
+          CONFIG_PACKAGE_mwan3=y
+          CONFIG_PACKAGE_luci-app-mwan3=y
 
           CONFIG_PACKAGE_lldpd=y
           CONFIG_PACKAGE_luci-app-lldpd=y
@@ -490,10 +496,10 @@ jobs:
         working-directory: openwrt
         run: |
           grep -q 'CONFIG_TARGET_ramips_mt7621_DEVICE_qihoo_360t6gs=y' .config
-          echo "===== SSL / libustream check ====="
-          grep -E 'libustream|mbedtls|openssl|CCACHE|zerotier|openvpn|lldpd|watchcat|squid|compat|bootstrap' .config | head -n 60
+          echo "===== SSL / libustream / Network check ====="
+          grep -E 'libustream|mbedtls|openssl|CCACHE|zerotier|openvpn|lldpd|watchcat|squid|sqm|mwan3|compat|bootstrap' .config | head -n 60
           echo "===== Overlay & regulatory.db check ====="
-          ls -la files/etc/uci-defaults/ files/usr/libexec/tx-t6 2>/dev/null || true
+          ls -la files/etc/init.d/wizard files/etc/uci-defaults/ files/usr/libexec/tx-t6 files/usr/libexec/speed_luci_runner 2>/dev/null || true
           ls -la files/lib/firmware/regulatory.db 2>/dev/null || true
           cp .config .config.build
 
