@@ -1,5 +1,31 @@
 #!/bin/sh
 
+# الهوية والنظام
+uci -q set system.@system[0].hostname='SAKHER_T6Gs'
+uci -q commit system
+
+# تعطيل DHCP على lan مع إبقاء قسم dhcp سليماً
+uci -q set dhcp.lan.ignore='1'
+uci -q set dhcp.lan.dhcpv6='disabled'
+uci -q set dhcp.lan.ra='disabled'
+uci -q set dhcp.lan.ndp='disabled'
+uci -q commit dhcp
+
+# ضبط خيارات lan المتقدمة وfirewall كوضع AP/Bridge (دون كسر الوصول للإدارة)
+uci -q set network.lan.force_link='1'
+uci -q set network.lan.delegate='0'
+uci -q set network.lan.ip6assign=''
+uci -q commit network
+
+# إيقاف وتعطيل خدمات التوجيه/DHCP غير المطلوبة في وضع AP
+for svc in dnsmasq odhcpd firewall mwan3 sqm qos; do
+	if [ -x "/etc/init.d/$svc" ]; then
+		"/etc/init.d/$svc" stop >/dev/null 2>&1 || true
+		"/etc/init.d/$svc" disable >/dev/null 2>&1 || true
+	fi
+done
+
+# تهيئة LuCI دون تعارض أقسام
 if ! uci show luci >/dev/null 2>&1; then
 	rm -f /etc/config/luci
 	/etc/init.d/uhttpd stop >/dev/null 2>&1 || true
